@@ -29,9 +29,8 @@ export const GEMINI_FALLBACK_MODELS = [
 
 export const OPENROUTER_FREE_FALLBACK_MODELS = [
   "google/gemma-4-31b-it:free",
-  "nvidia/nemotron-3.5-super-vl:free",
   "google/gemma-4-26b-a4b-it:free",
-  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "nvidia/nemotron-3.5-super-vl:free",
   "openrouter/free",
 ];
 
@@ -395,6 +394,18 @@ async function callGemini(opts: {
   }
 }
 
+function openRouterInitialMode(model: string): "json_schema" | "json_object" | "none" {
+  // Models without structured_outputs support (verified via OpenRouter catalog)
+  if (model.startsWith("google/gemma-4-")) return "json_object";
+  if (model.includes("nemotron-3-nano-omni")) return "none";
+  return "json_schema";
+}
+
+function shortModelName(model: string): string {
+  const parts = model.split("/");
+  return parts[parts.length - 1] || model;
+}
+
 async function callOpenRouter(
   opts: {
     apiKey: string;
@@ -457,12 +468,15 @@ async function callOpenRouter(
   }
   if (!res.ok) {
     const errText = await res.text();
-    const unsupportedFormat =
-      (res.status === 400 || res.status === 404 || res.status === 422) &&
-      /response_format|json_schema|json_object|structured|schema|not supported|invalid parameter|no endpoints found/i.test(
-        errText
-      );
-    if (unsupportedFormat) {
+    const shouldDowngrade =
+      mode !== "none" &&
+      (res.status === 400 ||
+        res.status === 422 ||
+        (res.status === 404 &&
+          /response_format|json_schema|json_object|structured|schema|not supported|invalid parameter|no endpoints found/i.test(
+            errText
+          )));
+    if (shouldDowngrade) {
       if (mode === "json_schema") return callOpenRouter(opts, "json_object");
       if (mode === "json_object") return callOpenRouter(opts, "none");
     }
@@ -514,13 +528,17 @@ export async function generateJson(opts: {
   const candidates = getFallbackModels(provider, opts.model);
 
   let lastError: ApiError | null = null;
+  const failures: string[] = [];
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
-    const maxAttempts = i === 0 ? 2 : 1;
+    const maxAttempts = i === 0 || model === "openrouter/free" ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (provider === "openrouter") {
-          return await callOpenRouter({ ...opts, model, temperature }, "json_schema");
+          return await callOpenRouter(
+            { ...opts, model, temperature },
+            openRouterInitialMode(model)
+          );
         }
         return await callGemini({ ...opts, model, temperature });
       } catch (err) {
@@ -533,15 +551,22 @@ export async function generateJson(opts: {
         if (!isRetryableError(apiErr)) {
           throw apiErr;
         }
-        // Only pause before retrying the same primary model on 503/504/502
+        // Only pause before retrying the same model on transient errors
         if (attempt + 1 < maxAttempts) {
           await sleep(apiErr.status === 429 ? 400 : 1000);
           continue;
         }
+        failures.push(`${shortModelName(model)} (${apiErr.status}: ${apiErr.message.slice(0, 90)})`);
       }
     }
   }
 
+  if (failures.length > 1) {
+    throw new ApiError(
+      `All ${provider} models failed — ${failures.join(" | ")}`,
+      lastError?.status ?? 503
+    );
+  }
   throw (
     lastError ??
     new ApiError("All AI models are temporarily busy. Please try again shortly.", 503)

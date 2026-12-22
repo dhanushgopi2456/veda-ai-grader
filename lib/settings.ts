@@ -33,14 +33,9 @@ export type ModelOption = { id: string; label: string; hint: string };
 export const MODELS: Record<Provider, ModelOption[]> = {
   openrouter: [
     {
-      id: "nvidia/nemotron-3.5-super-vl:free",
-      label: "Nemotron 3.5 Super VL (free)",
-      hint: "Recommended · 1M ctx, document & handwriting OCR",
-    },
-    {
       id: "google/gemma-4-31b-it:free",
       label: "Gemma 4 31B (free)",
-      hint: "Free · Google open multimodal model (262K ctx)",
+      hint: "Recommended · Google multimodal, 262K ctx (most reliable)",
     },
     {
       id: "google/gemma-4-26b-a4b-it:free",
@@ -48,9 +43,9 @@ export const MODELS: Record<Provider, ModelOption[]> = {
       hint: "Free · Fast Google MoE vision model (262K ctx)",
     },
     {
-      id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-      label: "Nemotron 3 Nano Omni (free)",
-      hint: "Free · Omnimodal reasoning vision model (256K ctx)",
+      id: "nvidia/nemotron-3.5-super-vl:free",
+      label: "Nemotron 3.5 Super VL (free)",
+      hint: "Free · 1M ctx document & handwriting OCR (Nvidia)",
     },
     {
       id: "openrouter/free",
@@ -71,7 +66,7 @@ export const MODELS: Record<Provider, ModelOption[]> = {
 };
 
 export const DEFAULT_MODELS: Record<Provider, string> = {
-  openrouter: "nvidia/nemotron-3.5-super-vl:free",
+  openrouter: "google/gemma-4-31b-it:free",
   gemini: "gemini-3.8-flash",
 };
 
@@ -79,6 +74,7 @@ const RETIRED_OPENROUTER_MODELS = new Set([
   "dots-studio/dots-3-note-preview:free",
   "minimax/minimax-m3:free",
   "google/gemini-2.5-flash",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 ]);
 
 export function resolveModelForProvider(

@@ -78,7 +78,7 @@ export default function Sidebar({
       .concat(modelsFor("AIzaSy"))
       .find((m) => m.id === modelName)?.label ||
     modelName ||
-    "Nemotron 3.5 Super VL (free)";
+    "Gemma 4 31B (free)";
 
   const currentThemeIcon =
     theme === "dark" ? Moon : theme === "light" ? Sun : Monitor;
