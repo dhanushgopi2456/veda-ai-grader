@@ -352,6 +352,7 @@ async function callGemini(opts: {
         responseMimeType: "application/json",
         responseSchema: toGeminiSchema(opts.schema) as never,
         temperature: opts.temperature,
+        abortSignal: AbortSignal.timeout(60000),
       },
     });
     const text = response.text ?? "";

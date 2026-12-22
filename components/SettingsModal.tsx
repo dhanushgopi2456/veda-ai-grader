@@ -90,6 +90,7 @@ export default function SettingsModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ apiKey: apiKey.trim(), model: effectiveModel }),
+        signal: AbortSignal.timeout(38000),
       });
       let data: { ok?: boolean; error?: string; model?: string; fallbackUsed?: boolean } = {};
       try {
@@ -127,9 +128,14 @@ export default function SettingsModal({
         });
         toast.error("Key verification failed", data.error || "Invalid API key");
       }
-    } catch {
-      setTestResult({ ok: false, msg: "Network connection error while testing key." });
-      toast.error("Network error testing key");
+    } catch (err) {
+      const isTimeout =
+        err instanceof Error && /timeout|abort/i.test(err.name + " " + err.message);
+      const msg = isTimeout
+        ? "Key check timed out. The provider may be busy — please try again."
+        : "Network connection error while testing key.";
+      setTestResult({ ok: false, msg });
+      toast.error(isTimeout ? "Key check timed out" : "Network error testing key");
     } finally {
       setTesting(false);
     }
