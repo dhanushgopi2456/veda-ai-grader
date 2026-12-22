@@ -21,6 +21,76 @@ export type JsonSchema = SchemaNode & { type: "object" };
 
 export type Provider = "openrouter" | "gemini";
 
+export const GEMINI_FALLBACK_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+];
+
+export const OPENROUTER_FREE_FALLBACK_MODELS = [
+  "google/gemma-4-31b-it:free",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "openrouter/free",
+];
+
+export function getFallbackModels(provider: Provider, primaryModel: string): string[] {
+  const candidates =
+    provider === "gemini"
+      ? [primaryModel, ...GEMINI_FALLBACK_MODELS]
+      : primaryModel.endsWith(":free") || primaryModel === "openrouter/free"
+        ? [primaryModel, ...OPENROUTER_FREE_FALLBACK_MODELS]
+        : [primaryModel];
+  return Array.from(new Set(candidates.filter(Boolean)));
+}
+
+export function isRetryableError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    if (err.status === 401 || err.status === 402 || err.status === 403 || err.status === 400) {
+      return false;
+    }
+    return (
+      err.status === 404 ||
+      err.status === 429 ||
+      err.status === 500 ||
+      err.status === 502 ||
+      err.status === 503 ||
+      err.status === 504
+    );
+  }
+  return false;
+}
+
+export function parseProviderError(body: string): string {
+  const raw = body.trim();
+  const snippet = raw.slice(0, 300);
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: {
+        message?: string;
+        status?: string;
+        metadata?: { raw?: string; provider_name?: string };
+      };
+    };
+    const msg = parsed.error?.message?.trim();
+    const metaRaw = parsed.error?.metadata?.raw?.trim();
+    const providerName = parsed.error?.metadata?.provider_name?.trim();
+    if (msg && /provider returned error/i.test(msg) && metaRaw) {
+      const detail = providerName ? `${providerName}: ${metaRaw}` : metaRaw;
+      return `${msg} (${detail})`.slice(0, 300);
+    }
+    if (msg) {
+      return (providerName ? `${msg} (${providerName})` : msg).slice(0, 300);
+    }
+  } catch {}
+  return snippet;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function detectProvider(apiKey: string): Provider {
   return apiKey.trim().startsWith("sk-or-") ? "openrouter" : "gemini";
 }
@@ -223,15 +293,6 @@ function extractJson(text: string): Record<string, unknown> {
   }
 }
 
-function parseProviderError(body: string): string {
-  const snippet = body.slice(0, 300);
-  try {
-    const parsed = JSON.parse(body) as { error?: { message?: string } };
-    if (parsed.error?.message) return parsed.error.message.slice(0, 300);
-  } catch {}
-  return snippet;
-}
-
 function mapHttpError(status: number, body: string): ApiError {
   const message = parseProviderError(body);
   if (status === 401 || status === 403) {
@@ -247,6 +308,14 @@ function mapHttpError(status: number, body: string): ApiError {
     return new ApiError(
       "Rate limit or daily quota reached for this model. Wait a moment, or pick another model in Settings.",
       429
+    );
+  }
+  if (status === 503 || status === 504) {
+    return new ApiError(
+      message
+        ? `AI provider temporarily unavailable (${status}): ${message}`
+        : `AI provider temporarily unavailable (${status}). Please try again in a moment.`,
+      status
     );
   }
   if (status === 404) {
@@ -293,23 +362,33 @@ async function callGemini(opts: {
     return extractJson(text);
   } catch (err) {
     if (err instanceof ApiError) throw err;
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/API key not valid|API_KEY_INVALID|invalid api key/i.test(msg)) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const msg = parseProviderError(rawMsg);
+    if (/API key not valid|API_KEY_INVALID|invalid api key/i.test(rawMsg)) {
       throw new ApiError("Your Gemini API key is not valid. Check it in Settings.", 401);
     }
-    if (/quota|RESOURCE_EXHAUSTED|rate.?limit/i.test(msg)) {
+    if (/quota|RESOURCE_EXHAUSTED|rate.?limit|429/i.test(rawMsg)) {
       throw new ApiError(
         "Gemini API quota exceeded or rate limited. Wait a moment and try again, or use another key.",
         429
       );
     }
-    if (/permission|PERMISSION_DENIED/i.test(msg)) {
+    if (/UNAVAILABLE|high demand|overloaded|503|temporarily/i.test(rawMsg)) {
       throw new ApiError(
-        "The API key does not have access to this model. Try the other model in Settings.",
+        `Gemini model "${opts.model}" is temporarily busy (503): ${msg}`,
+        503
+      );
+    }
+    if (/NOT_FOUND|not found|404/i.test(rawMsg)) {
+      throw new ApiError(`Gemini model "${opts.model}" is not available: ${msg}`, 404);
+    }
+    if (/permission|PERMISSION_DENIED/i.test(rawMsg)) {
+      throw new ApiError(
+        "The API key does not have access to this model. Try another model in Settings.",
         403
       );
     }
-    if (/fetch failed|network|ECONNRESET|timeout/i.test(msg)) {
+    if (/fetch failed|network|ECONNRESET|timeout/i.test(rawMsg)) {
       throw new ApiError("Network error while contacting the AI provider.", 504);
     }
     throw new ApiError(msg.slice(0, 300), 500);
@@ -365,14 +444,21 @@ async function callOpenRouter(
         "X-Title": "VedaAI Grader",
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(75000),
     });
-  } catch {
-    throw new ApiError("Network error while contacting OpenRouter.", 504);
+  } catch (err) {
+    const isTimeout = err instanceof Error && /timeout|abort/i.test(err.name + " " + err.message);
+    throw new ApiError(
+      isTimeout
+        ? `OpenRouter timed out waiting for "${opts.model}".`
+        : "Network error while contacting OpenRouter.",
+      504
+    );
   }
   if (!res.ok) {
     const errText = await res.text();
     const unsupportedFormat =
-      (res.status === 400 || res.status === 404) &&
+      (res.status === 400 || res.status === 404 || res.status === 422) &&
       /response_format|json_schema|json_object|structured|schema|not supported|invalid parameter|no endpoints found/i.test(
         errText
       );
@@ -424,8 +510,40 @@ export async function generateJson(opts: {
   temperature?: number;
 }): Promise<Record<string, unknown>> {
   const temperature = opts.temperature ?? 0.2;
-  if (detectProvider(opts.apiKey) === "openrouter") {
-    return callOpenRouter({ ...opts, temperature }, "json_schema");
+  const provider = detectProvider(opts.apiKey);
+  const candidates = getFallbackModels(provider, opts.model);
+
+  let lastError: ApiError | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const maxAttempts = i === 0 ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        if (provider === "openrouter") {
+          return await callOpenRouter({ ...opts, model, temperature }, "json_schema");
+        }
+        return await callGemini({ ...opts, model, temperature });
+      } catch (err) {
+        const apiErr =
+          err instanceof ApiError
+            ? err
+            : new ApiError(parseProviderError(err instanceof Error ? err.message : String(err)), 500);
+        lastError = apiErr;
+
+        if (!isRetryableError(apiErr)) {
+          throw apiErr;
+        }
+        // Only pause before retrying the same primary model on 503/504/502
+        if (attempt + 1 < maxAttempts) {
+          await sleep(apiErr.status === 429 ? 400 : 1000);
+          continue;
+        }
+      }
+    }
   }
-  return callGemini({ ...opts, temperature });
+
+  throw (
+    lastError ??
+    new ApiError("All AI models are temporarily busy. Please try again shortly.", 503)
+  );
 }

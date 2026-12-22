@@ -91,20 +91,35 @@ export default function SettingsModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ apiKey: apiKey.trim(), model: effectiveModel }),
       });
-      let data: { ok?: boolean; error?: string; model?: string } = {};
+      let data: { ok?: boolean; error?: string; model?: string; fallbackUsed?: boolean } = {};
       try {
-        data = (await res.json()) as { ok?: boolean; error?: string; model?: string };
+        data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          model?: string;
+          fallbackUsed?: boolean;
+        };
       } catch {
         data = { ok: false, error: `Invalid response from server (${res.status})` };
       }
       if (res.ok && data.ok) {
+        const verifiedModel = data.model || effectiveModel;
         const verifiedLabel =
-          options.find((m) => m.id === data.model)?.label || data.model || effectiveModel;
-        setTestResult({
-          ok: true,
-          msg: `API Key verified with ${verifiedLabel}! ✓`,
-        });
-        toast.success("API key verified successfully", `Connected via ${verifiedLabel}`);
+          options.find((m) => m.id === verifiedModel)?.label || verifiedModel;
+        if (data.fallbackUsed && verifiedModel !== effectiveModel) {
+          setModel(verifiedModel);
+          setTestResult({
+            ok: true,
+            msg: `Key works! Switched to healthy model ${verifiedLabel} (previous model was busy). ✓`,
+          });
+          toast.success("API key verified (switched model)", `Using ${verifiedLabel}`);
+        } else {
+          setTestResult({
+            ok: true,
+            msg: `API Key verified with ${verifiedLabel}! ✓`,
+          });
+          toast.success("API key verified successfully", `Connected via ${verifiedLabel}`);
+        }
       } else {
         setTestResult({
           ok: false,
