@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { modelsFor, type Settings, type ThemeMode } from "@/lib/settings";
-import { detectProvider } from "@/lib/ai";
+import { DEFAULT_MODELS, MODELS, type Settings, type ThemeMode } from "@/lib/settings";
+import { detectProvider, type Provider } from "@/lib/ai";
 import { useToast } from "./ToastProvider";
 import {
   X,
@@ -26,6 +26,7 @@ import {
 type Props = {
   open: boolean;
   settings: Settings;
+  serverProvider?: Provider | null;
   onClose: () => void;
   onSave: (s: Settings) => void;
   onClearHistory?: () => void;
@@ -36,6 +37,7 @@ type SettingsSection = "ai" | "account" | "appearance" | "notifications" | "secu
 export default function SettingsModal({
   open,
   settings,
+  serverProvider = null,
   onClose,
   onSave,
   onClearHistory,
@@ -45,7 +47,7 @@ export default function SettingsModal({
 
   // Form states
   const [apiKey, setApiKey] = useState(settings.apiKey || "");
-  const [model, setModel] = useState(settings.model || "gemini-2.5-flash");
+  const [model, setModel] = useState(settings.model || DEFAULT_MODELS.openrouter);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -71,10 +73,14 @@ export default function SettingsModal({
 
   if (!open) return null;
 
-  const provider = apiKey.trim() ? detectProvider(apiKey.trim()) : "gemini";
-  const options = apiKey.trim() ? modelsFor(apiKey.trim()) : modelsFor("AIza");
+  const provider: Provider = apiKey.trim()
+    ? detectProvider(apiKey.trim())
+    : serverProvider || "openrouter";
+  const options = MODELS[provider];
   const effectiveModel =
-    options.some((m) => m.id === model) ? model : options[0]?.id || "gemini-2.5-flash";
+    options.some((m) => m.id === model)
+      ? model
+      : DEFAULT_MODELS[provider];
 
   async function handleTestKey() {
     setTesting(true);
@@ -85,15 +91,20 @@ export default function SettingsModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ apiKey: apiKey.trim(), model: effectiveModel }),
       });
-      let data: { ok?: boolean; error?: string } = {};
+      let data: { ok?: boolean; error?: string; model?: string } = {};
       try {
-        data = (await res.json()) as { ok?: boolean; error?: string };
+        data = (await res.json()) as { ok?: boolean; error?: string; model?: string };
       } catch {
         data = { ok: false, error: `Invalid response from server (${res.status})` };
       }
       if (res.ok && data.ok) {
-        setTestResult({ ok: true, msg: "API Key verified and operational! ✓" });
-        toast.success("API key verified successfully", "Connected to model provider");
+        const verifiedLabel =
+          options.find((m) => m.id === data.model)?.label || data.model || effectiveModel;
+        setTestResult({
+          ok: true,
+          msg: `API Key verified with ${verifiedLabel}! ✓`,
+        });
+        toast.success("API key verified successfully", `Connected via ${verifiedLabel}`);
       } else {
         setTestResult({
           ok: false,
@@ -206,8 +217,18 @@ export default function SettingsModal({
                     <input
                       type={showKey ? "text" : "password"}
                       value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder="AIza... (Gemini) or sk-or-... (OpenRouter)"
+                      onChange={(e) => {
+                        const nextKey = e.target.value;
+                        setApiKey(nextKey);
+                        setTestResult(null);
+                        if (nextKey.trim()) {
+                          const nextProvider = detectProvider(nextKey.trim());
+                          if (!MODELS[nextProvider].some((m) => m.id === model)) {
+                            setModel(DEFAULT_MODELS[nextProvider]);
+                          }
+                        }
+                      }}
+                      placeholder="sk-or-... (OpenRouter free/paid) or AIza... (Gemini)"
                       className="w-full rounded-xl border border-neutral-200 bg-neutral-50/50 px-3 py-2.5 pr-10 text-xs text-neutral-900 outline-none transition-colors focus:border-orange-500 focus:bg-white dark:border-neutral-700 dark:bg-neutral-800 dark:text-white dark:focus:border-orange-400"
                     />
                     <button
@@ -267,7 +288,10 @@ export default function SettingsModal({
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setModel(opt.id)}
+                      onClick={() => {
+                        setModel(opt.id);
+                        setTestResult(null);
+                      }}
                       className={`flex w-full items-center justify-between p-3 rounded-xl border text-left text-xs transition-all ${
                         effectiveModel === opt.id
                           ? "border-orange-500 bg-orange-50/40 dark:border-orange-500 dark:bg-orange-950/30"

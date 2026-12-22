@@ -1,4 +1,4 @@
-import { detectProvider } from "./ai";
+import { detectProvider, type Provider } from "./ai";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -30,40 +30,83 @@ export const DEFAULT_USER: UserProfile = {
 
 export type ModelOption = { id: string; label: string; hint: string };
 
-export const MODELS: Record<"openrouter" | "gemini", ModelOption[]> = {
+export const MODELS: Record<Provider, ModelOption[]> = {
   openrouter: [
     {
-      id: "dots-studio/dots-3-note-preview:free",
-      label: "Dots Note (free)",
-      hint: "Recommended · document & handwriting OCR",
-    },
-    {
-      id: "minimax/minimax-m3:free",
-      label: "MiniMax M3 (free)",
-      hint: "Free · strong all-round vision",
+      id: "nvidia/nemotron-3.5-super-vl:free",
+      label: "Nemotron 3.5 Super VL (free)",
+      hint: "Recommended · 1M ctx, document & handwriting OCR",
     },
     {
       id: "google/gemma-4-31b-it:free",
       label: "Gemma 4 31B (free)",
-      hint: "Free · Google open model",
+      hint: "Free · Google open multimodal model (262K ctx)",
     },
     {
-      id: "google/gemini-2.5-flash",
-      label: "Gemini 2.5 Flash (via OpenRouter)",
+      id: "google/gemma-4-26b-a4b-it:free",
+      label: "Gemma 4 26B A4B (free)",
+      hint: "Free · Fast Google MoE vision model (262K ctx)",
+    },
+    {
+      id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      label: "Nemotron 3 Nano Omni (free)",
+      hint: "Free · Omnimodal reasoning vision model (256K ctx)",
+    },
+    {
+      id: "openrouter/free",
+      label: "Free Models Router (auto)",
+      hint: "Free · Auto-selects an available free vision model",
+    },
+    {
+      id: "google/gemini-3.8-flash",
+      label: "Gemini 3.8 Flash (via OpenRouter)",
       hint: "Paid · needs OpenRouter credits",
     },
   ],
   gemini: [
     { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", hint: "Recommended · ultra fast & multimodal OCR" },
     { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", hint: "High accuracy handwriting recognition" },
-    { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite", hint: "Lightweight fallback option" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", hint: "Fastest lightweight fallback option" },
   ],
 };
 
-export const DEFAULT_MODELS: Record<"openrouter" | "gemini", string> = {
-  openrouter: "dots-studio/dots-3-note-preview:free",
+export const DEFAULT_MODELS: Record<Provider, string> = {
+  openrouter: "nvidia/nemotron-3.5-super-vl:free",
   gemini: "gemini-3.8-flash",
 };
+
+const RETIRED_OPENROUTER_MODELS = new Set([
+  "dots-studio/dots-3-note-preview:free",
+  "minimax/minimax-m3:free",
+  "google/gemini-2.5-flash",
+]);
+
+export function resolveModelForProvider(
+  rawModel: string | null | undefined,
+  provider: Provider
+): string {
+  const model = (rawModel || "").trim();
+  if (!model) return DEFAULT_MODELS[provider];
+
+  if (provider === "openrouter") {
+    if (RETIRED_OPENROUTER_MODELS.has(model) || !model.includes("/")) {
+      return DEFAULT_MODELS.openrouter;
+    }
+    return model;
+  }
+
+  // Gemini direct API: reject OpenRouter slugs and deprecated 1.5/2.0/2.5 models
+  if (
+    model.includes("/") ||
+    model.endsWith(":free") ||
+    model.includes("2.5") ||
+    model.includes("2.0") ||
+    model.includes("1.5")
+  ) {
+    return DEFAULT_MODELS.gemini;
+  }
+  return model;
+}
 
 export function modelsFor(key: string): ModelOption[] {
   return MODELS[detectProvider(key || "x")];
@@ -560,7 +603,7 @@ export function loadSettings(): Settings {
   if (typeof window === "undefined")
     return {
       apiKey: "",
-      model: DEFAULT_MODELS.gemini,
+      model: DEFAULT_MODELS.openrouter,
       theme: "dark",
       user: DEFAULT_USER,
       defaultStrictness: "balanced",
@@ -571,15 +614,18 @@ export function loadSettings(): Settings {
     const raw = window.localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<Settings>;
-      const apiKey = typeof parsed.apiKey === "string" ? parsed.apiKey : "";
-      let model = typeof parsed.model === "string" && parsed.model ? parsed.model : "";
+      const apiKey = typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "";
+      let model = typeof parsed.model === "string" && parsed.model ? parsed.model.trim() : "";
       if (apiKey) {
+        const provider = detectProvider(apiKey);
         const valid = modelsFor(apiKey).some((m) => m.id === model);
-        if (!valid) model = defaultModelFor(apiKey);
+        model = valid ? model : DEFAULT_MODELS[provider];
+      } else if (RETIRED_OPENROUTER_MODELS.has(model) || !model) {
+        model = DEFAULT_MODELS.openrouter;
       }
       return {
         apiKey,
-        model: model || DEFAULT_MODELS.gemini,
+        model: model || DEFAULT_MODELS.openrouter,
         theme: parsed.theme || "dark",
         user: parsed.user || DEFAULT_USER,
         defaultStrictness: parsed.defaultStrictness || "balanced",
@@ -590,7 +636,7 @@ export function loadSettings(): Settings {
   } catch {}
   return {
     apiKey: "",
-    model: DEFAULT_MODELS.gemini,
+    model: DEFAULT_MODELS.openrouter,
     theme: "dark",
     user: DEFAULT_USER,
     defaultStrictness: "balanced",

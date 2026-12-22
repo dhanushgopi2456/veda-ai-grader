@@ -1,15 +1,11 @@
-import { ApiError, detectProvider, type MediaPart } from "./ai";
+import { ApiError, detectProvider, type MediaPart, type Provider } from "./ai";
+import { resolveModelForProvider } from "./settings";
 
 export const SUPPORTED_IMAGE_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/webp",
 ]);
-
-const DEFAULT_MODELS: Record<"openrouter" | "gemini", string> = {
-  openrouter: "dots-studio/dots-3-note-preview:free",
-  gemini: "gemini-3.8-flash",
-};
 
 export function isRealKey(k: string | undefined | null): boolean {
   if (!k) return false;
@@ -26,24 +22,17 @@ export function isRealKey(k: string | undefined | null): boolean {
   return true;
 }
 
+export function getServerProvider(): Provider | null {
+  if (isRealKey(process.env.OPENROUTER_API_KEY)) return "openrouter";
+  if (isRealKey(process.env.GEMINI_API_KEY)) return "gemini";
+  return null;
+}
+
 export function resolveModel(
-  bodyModel: string | null,
+  bodyModel: string | null | undefined,
   apiKey: string
 ): string {
-  const model = (bodyModel || "").trim();
-  const provider = detectProvider(apiKey);
-
-  if (model) {
-    if (provider === "gemini") {
-      // Migrate deprecated gemini models to gemini-3.8-flash
-      if (model.includes("2.5") || model.includes("2.0") || model.includes("1.5")) {
-        return "gemini-3.8-flash";
-      }
-    }
-    return model;
-  }
-
-  return DEFAULT_MODELS[provider];
+  return resolveModelForProvider(bodyModel, detectProvider(apiKey));
 }
 
 export function resolveApiKey(bodyKey: string | null): string {

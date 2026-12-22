@@ -17,6 +17,7 @@ import {
   Eye,
 } from "lucide-react";
 import type { EvaluationConfig } from "@/lib/types";
+import { MODELS, type ModelOption } from "@/lib/settings";
 import { useToast } from "@/components/ToastProvider";
 import AmbientGlareShader from "@/components/ui/ambient-glare-shader";
 
@@ -31,6 +32,7 @@ type Props = {
   busy: boolean;
   sampleLoading: boolean;
   activeModel: string;
+  modelOptions?: ModelOption[];
   onModelChange: (model: string) => void;
   hasKey: boolean;
 };
@@ -213,6 +215,7 @@ export default function NewEvaluationView({
   busy,
   sampleLoading,
   activeModel,
+  modelOptions = MODELS.openrouter,
   onModelChange,
   hasKey,
 }: Props) {
@@ -507,14 +510,19 @@ export default function NewEvaluationView({
                   </span>
                 </div>
                 <select
-                  value={activeModel}
+                  value={
+                    modelOptions.some((m) => m.id === activeModel)
+                      ? activeModel
+                      : modelOptions[0]?.id || activeModel
+                  }
                   onChange={(e) => onModelChange(e.target.value)}
                   className="w-full rounded-xl border border-neutral-200 bg-neutral-50/50 px-3 py-2 text-xs text-neutral-900 outline-none transition-colors focus:border-orange-500 focus:bg-white dark:border-neutral-700 dark:bg-neutral-800 dark:text-white dark:focus:border-orange-400"
                 >
-                  <option value="dots-studio/dots-3-note-preview:free">Dots 3 Note (Free OCR via OpenRouter)</option>
-                  <option value="gemini-3.8-flash">Gemini 3.8 Flash (Recommended)</option>
-                  <option value="gemini-3.5-flash">Gemini 3.5 Flash (Handwriting Focus)</option>
-                  <option value="minimax/minimax-m3:free">MiniMax M3 (Free via OpenRouter)</option>
+                  {modelOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 

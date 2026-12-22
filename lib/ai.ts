@@ -19,10 +19,10 @@ type SchemaNode = {
 
 export type JsonSchema = SchemaNode & { type: "object" };
 
-type Provider = "openrouter" | "gemini";
+export type Provider = "openrouter" | "gemini";
 
 export function detectProvider(apiKey: string): Provider {
-  return apiKey.startsWith("sk-or-") ? "openrouter" : "gemini";
+  return apiKey.trim().startsWith("sk-or-") ? "openrouter" : "gemini";
 }
 
 export const QUESTIONS_PROMPT = `You are an expert exam-paper parser. You are given the pages of ONE question paper, in reading order (as images).
@@ -223,8 +223,17 @@ function extractJson(text: string): Record<string, unknown> {
   }
 }
 
-function mapHttpError(status: number, body: string): ApiError {
+function parseProviderError(body: string): string {
   const snippet = body.slice(0, 300);
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: string } };
+    if (parsed.error?.message) return parsed.error.message.slice(0, 300);
+  } catch {}
+  return snippet;
+}
+
+function mapHttpError(status: number, body: string): ApiError {
+  const message = parseProviderError(body);
   if (status === 401 || status === 403) {
     return new ApiError("Your API key is not valid. Check it in Settings.", 401);
   }
@@ -241,9 +250,20 @@ function mapHttpError(status: number, body: string): ApiError {
     );
   }
   if (status === 404) {
-    return new ApiError("This model is not available. Pick another model in Settings.", 404);
+    if (/data policy|privacy/i.test(message)) {
+      return new ApiError(
+        `OpenRouter blocked this free model due to your account privacy settings: ${message}`,
+        404
+      );
+    }
+    return new ApiError(
+      message
+        ? `This model is not available on OpenRouter: ${message}`
+        : "This model is not available. Pick another model in Settings.",
+      404
+    );
   }
-  return new ApiError(`AI request failed (${status}): ${snippet}`, 502);
+  return new ApiError(`AI request failed (${status}): ${message}`, 502);
 }
 
 async function callGemini(opts: {
@@ -305,7 +325,7 @@ async function callOpenRouter(
     schema: JsonSchema;
     temperature: number;
   },
-  mode: "json_schema" | "json_object"
+  mode: "json_schema" | "json_object" | "none"
 ): Promise<Record<string, unknown>> {
   const content: unknown[] = opts.parts.map((p) => ({
     type: "image_url",
@@ -323,10 +343,14 @@ async function callOpenRouter(
       type: "json_schema",
       json_schema: { name: "result", strict: true, schema: opts.schema },
     };
-  } else {
+  } else if (mode === "json_object") {
     body.response_format = { type: "json_object" };
     prompt +=
       "\n\nRespond with ONLY a single JSON object (no commentary) matching exactly this JSON shape:\n" +
+      JSON.stringify(opts.schema);
+  } else {
+    prompt +=
+      "\n\nRespond with ONLY a single valid JSON object (no markdown fences, no commentary) matching exactly this JSON shape:\n" +
       JSON.stringify(opts.schema);
   }
   content.push({ type: "text", text: prompt });
@@ -347,13 +371,22 @@ async function callOpenRouter(
   }
   if (!res.ok) {
     const errText = await res.text();
-    if (mode === "json_schema" && /response_format|json_schema|structured|schema/i.test(errText)) {
-      return callOpenRouter(opts, "json_object");
+    const unsupportedFormat =
+      (res.status === 400 || res.status === 404) &&
+      /response_format|json_schema|json_object|structured|schema|not supported|invalid parameter|no endpoints found/i.test(
+        errText
+      );
+    if (unsupportedFormat) {
+      if (mode === "json_schema") return callOpenRouter(opts, "json_object");
+      if (mode === "json_object") return callOpenRouter(opts, "none");
     }
     throw mapHttpError(res.status, errText);
   }
   let data: {
-    choices?: { message?: { content?: string | null; reasoning?: string | null } }[];
+    choices?: {
+      message?: { content?: string | null; reasoning?: string | null };
+      finish_reason?: string | null;
+    }[];
     error?: { message?: string };
   } = {};
   try {
@@ -364,8 +397,15 @@ async function callOpenRouter(
   if (data.error) {
     throw new ApiError((data.error.message ?? "Unknown provider error").slice(0, 300), 502);
   }
-  const text: string = data.choices?.[0]?.message?.content ?? "";
+  const choice = data.choices?.[0];
+  const text: string = choice?.message?.content ?? "";
   if (!text.trim()) {
+    if (choice?.message?.reasoning) {
+      throw new ApiError(
+        "The reasoning model used all output tokens before returning JSON. Try a non-reasoning model like Gemma 4 31B (free) or Nemotron 3.5 Super VL (free).",
+        502
+      );
+    }
     throw new ApiError("The AI model returned an empty response. Please try again.", 502);
   }
   try {

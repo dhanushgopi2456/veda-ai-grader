@@ -16,14 +16,18 @@ import { mapAnswersToQuestions } from "@/lib/labels";
 import { preparePages, type PreparedPage } from "@/lib/rasterize";
 import { downloadEvaluationReport } from "@/lib/report";
 import {
+  DEFAULT_MODELS,
+  MODELS,
   loadSettings,
   saveSettings,
   loadHistory,
   saveHistory,
   applyTheme,
+  resolveModelForProvider,
   type Settings,
   type ThemeMode,
 } from "@/lib/settings";
+import { detectProvider, type Provider } from "@/lib/ai";
 import { ToastProvider, useToast } from "@/components/ToastProvider";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Sidebar from "@/components/Sidebar";
@@ -79,7 +83,7 @@ function VedaApp() {
   const [stage, setStage] = useState<Stage>("dashboard");
   const [settings, setSettings] = useState<Settings>({
     apiKey: "",
-    model: "dots-studio/dots-3-note-preview:free",
+    model: DEFAULT_MODELS.openrouter,
     theme: "dark",
     user: {
       name: "Dhanush Gopi",
@@ -105,6 +109,7 @@ function VedaApp() {
   const [notice, setNotice] = useState<string | null>(null);
   const [sampleLoading, setSampleLoading] = useState(false);
   const [hasServerKey, setHasServerKey] = useState(false);
+  const [serverProvider, setServerProvider] = useState<Provider | null>(null);
 
   // Confirmation Modal State
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -140,13 +145,17 @@ function VedaApp() {
       .then(async (r) => {
         if (!r.ok) return null;
         try {
-          return (await r.json()) as { hasServerKey?: boolean };
+          return (await r.json()) as {
+            hasServerKey?: boolean;
+            serverProvider?: Provider | null;
+          };
         } catch {
           return null;
         }
       })
       .then((d) => {
         if (d?.hasServerKey) setHasServerKey(true);
+        if (d?.serverProvider) setServerProvider(d.serverProvider);
       })
       .catch(() => {});
 
@@ -718,7 +727,19 @@ function VedaApp() {
               error={uploadError}
               busy={sampleLoading}
               sampleLoading={sampleLoading}
-              activeModel={settings.model}
+              activeModel={resolveModelForProvider(
+                settings.model,
+                settings.apiKey.trim()
+                  ? detectProvider(settings.apiKey)
+                  : serverProvider || "openrouter"
+              )}
+              modelOptions={
+                MODELS[
+                  settings.apiKey.trim()
+                    ? detectProvider(settings.apiKey)
+                    : serverProvider || "openrouter"
+                ]
+              }
               onModelChange={(m) => {
                 const updated = { ...settings, model: m };
                 setSettings(updated);
@@ -787,9 +808,10 @@ function VedaApp() {
 
       {/* Settings Modal */}
       <SettingsModal
-        key={`settings-${settingsOpen}-${settings.apiKey}-${settings.model}-${settings.theme}`}
+        key={`settings-${settingsOpen}-${settings.apiKey}-${settings.model}-${settings.theme}-${serverProvider ?? "none"}`}
         open={settingsOpen}
         settings={settings}
+        serverProvider={serverProvider}
         onClose={() => setSettingsOpen(false)}
         onSave={saveSettingsAndClose}
         onClearHistory={handleClearAllHistory}
